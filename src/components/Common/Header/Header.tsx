@@ -1,107 +1,20 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import Link from "next/link";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
+import Link from '@/components/Common/TransitionLink';
 import { usePathname } from "next/navigation";
 import { AiFillSun, AiFillMoon, AiFillHome } from "react-icons/ai";
 import { FaLink, FaBook, FaBars, FaTags, FaFolderOpen, FaArchive, FaRss } from "react-icons/fa";
 import { FiX } from "react-icons/fi";
-import { MdOutlineDesktopWindows, MdTranslate } from "react-icons/md";
+import { MdBrightnessAuto, MdTranslate } from "react-icons/md";
 import { profile } from "../../../profile";
 import style from "./Header.module.css";
 import { useI18n } from "@/context/I18nContext";
-
-type Theme = 'light' | 'dark';
-type ThemePreference = Theme | 'system';
-
-const DEFAULT_PREFERENCE: ThemePreference = 'system';
-
-interface ThemeState {
-  preference: ThemePreference;
-  resolved: Theme;
-}
-
-let themeState: ThemeState = { preference: DEFAULT_PREFERENCE, resolved: 'light' };
-const themeListeners = new Set<() => void>();
-let mediaQuery: MediaQueryList | null = null;
-
-const resolveTheme = (preference: ThemePreference): Theme => {
-  if (preference !== 'system') return preference;
-  if (typeof window === 'undefined') return 'light';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-};
-
-const readPreferredTheme = (): ThemePreference => {
-  if (typeof window === 'undefined') return DEFAULT_PREFERENCE;
-  const saved = window.localStorage.getItem('theme');
-  if (saved === 'light' || saved === 'dark') return saved;
-  return 'system';
-};
-
-const emitThemeChange = () => {
-  themeListeners.forEach((listener) => listener());
-};
-
-const syncResolvedTheme = () => {
-  const resolved = resolveTheme(themeState.preference);
-  if (themeState.resolved === resolved) return;
-  themeState = { ...themeState, resolved };
-  emitThemeChange();
-};
-
-const onSystemThemeChange = () => {
-  if (themeState.preference === 'system') {
-    syncResolvedTheme();
-  }
-};
-
-const setThemePreference = (nextPreference: ThemePreference) => {
-  if (themeState.preference === nextPreference) return;
-  themeState = { preference: nextPreference, resolved: resolveTheme(nextPreference) };
-
-  if (typeof window !== 'undefined') {
-    if (nextPreference === 'system') {
-      window.localStorage.removeItem('theme');
-    } else {
-      window.localStorage.setItem('theme', nextPreference);
-    }
-  }
-
-  emitThemeChange();
-};
-
-const onThemeStorage = (event: StorageEvent) => {
-  if (event.key !== 'theme') return;
-  const preference = readPreferredTheme();
-  themeState = { preference, resolved: resolveTheme(preference) };
-  emitThemeChange();
-};
-
-const subscribeTheme = (listener: () => void) => {
-  themeListeners.add(listener);
-  if (themeListeners.size === 1 && typeof window !== 'undefined') {
-    window.addEventListener('storage', onThemeStorage);
-    mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    mediaQuery.addEventListener('change', onSystemThemeChange);
-  }
-
-  return () => {
-    themeListeners.delete(listener);
-    if (themeListeners.size === 0 && typeof window !== 'undefined') {
-      window.removeEventListener('storage', onThemeStorage);
-      mediaQuery?.removeEventListener('change', onSystemThemeChange);
-      mediaQuery = null;
-    }
-  };
-};
-
-const getThemeStateSnapshot = () => themeState;
-const SERVER_THEME_STATE: ThemeState = { preference: DEFAULT_PREFERENCE, resolved: 'light' };
-const getThemeStateServerSnapshot = () => SERVER_THEME_STATE;
+import { subscribeTheme, getThemeSnapshot, getThemeServerSnapshot, setThemePreference } from '@/utils/themeStore';
 
 /**
  * 顶部导航栏组件
- * 
+ *
  * 包含网站Logo、导航链接、主题切换和语言切换功能。
  * 响应式设计，支持滚动时改变样式。
  */
@@ -115,28 +28,12 @@ const Header: React.FC = () => {
   const blogUrl = process.env.NEXT_PUBLIC_BLOG_URL;
   const isI18nEnabled = process.env.NEXT_PUBLIC_I18N !== 'false';
 
-  const currentThemeState = useSyncExternalStore(subscribeTheme, getThemeStateSnapshot, getThemeStateServerSnapshot);
-  const themePreference = currentThemeState.preference;
-  const theme = currentThemeState.resolved;
+  const { theme, preference } = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeServerSnapshot);
   const [isMenuOpenState, setIsMenuOpenState] = useState<{ isOpen: boolean; path: string }>(() => {
     return { isOpen: false, path: pathname || '' };
   });
 
   const isMenuOpen = isMenuOpenState.isOpen && isMenuOpenState.path === (pathname || '');
-
-  useEffect(() => {
-    const preference = readPreferredTheme();
-    const resolved = resolveTheme(preference);
-    if (themeState.preference === preference && themeState.resolved === resolved) return;
-    themeState = { preference, resolved };
-    emitThemeChange();
-  }, []);
-
-  // 监听主题变化并应用到 body
-  useEffect(() => {
-    document.body.className = theme;
-    document.body.setAttribute('data-theme', theme);
-  }, [theme]);
 
   // 滚动状态管理
   const [isScrolled, setIsScrolled] = useState(false);
@@ -152,11 +49,9 @@ const Header: React.FC = () => {
     };
   }, []);
 
-  const themeGroupRef = useRef<HTMLDivElement | null>(null);
-  
   // 切换主题处理函数
-  const handleThemeToggle = (preference: ThemePreference) => {
-    setThemePreference(preference);
+  const handleThemeToggle = () => {
+    setThemePreference(theme === 'light' ? 'dark' : 'light');
   };
 
   // 切换语言处理函数
@@ -185,8 +80,8 @@ const Header: React.FC = () => {
   };
 
   // 移动端切换主题
-  const handleMobileThemeToggle = (preference: ThemePreference) => {
-    handleThemeToggle(preference);
+  const handleMobileThemeToggle = () => {
+    handleThemeToggle();
     closeMenu();
   };
 
@@ -207,10 +102,10 @@ const Header: React.FC = () => {
             <AiFillHome /> {t('Pages.Home')}
           </Link>
           {(blogMode === 'external' && blogUrl) ? (
-            <a 
-              className={`${style.nav_item}`} 
-              href={blogUrl} 
-              target="_blank" 
+            <a
+              className={`${style.nav_item}`}
+              href={blogUrl}
+              target="_blank"
               rel="noopener noreferrer"
             >
               <FaBook /> {t('Pages.Blog')}
@@ -236,8 +131,8 @@ const Header: React.FC = () => {
             <FaRss /> {t('Pages.Subscribe')}
           </Link>
           {isI18nEnabled && (
-            <button 
-              className={`${style.nav_item} ${style.nav_toggle}`}  
+            <button
+              className={`${style.nav_item} ${style.nav_toggle}`}
               onClick={handleLanguageToggle}
               type="button"
               aria-label={locale === 'zh-CN' ? 'Switch to English' : '切换到中文'}
@@ -246,165 +141,126 @@ const Header: React.FC = () => {
               <MdTranslate />
             </button>
           )}
-          <div
-            className={style.theme_group}
-            ref={themeGroupRef}
-            role="group"
-            aria-label={t('Theme.Label')}
+          <button
+            className={`${style.nav_item} ${style.nav_toggle}`}
+            aria-label={theme === 'light' ? '切换到暗色模式' : '切换到亮色模式'}
+            onClick={handleThemeToggle}
+            type="button"
           >
-            <button
-              className={`${style.nav_item} ${style.nav_toggle} ${themePreference === 'light' ? style.nav_toggle_active : ''}`}
-              onClick={() => handleThemeToggle('light')}
-              type="button"
-              aria-pressed={themePreference === 'light'}
-              title={t('Theme.Light')}
-              aria-label={t('Theme.Light')}
-            >
-              <AiFillSun />
+            {theme === 'light' ? <AiFillMoon /> : <AiFillSun />}
+          </button>
+          {preference !== 'system' && (
+            <button className={`${style.nav_item} ${style.nav_toggle}`} type="button" aria-label="跟随系统主题" title="跟随系统主题" onClick={() => setThemePreference('system')}>
+              <MdBrightnessAuto />
             </button>
-            <button
-              className={`${style.nav_item} ${style.nav_toggle} ${themePreference === 'system' ? style.nav_toggle_active : ''}`}
-              onClick={() => handleThemeToggle('system')}
-              type="button"
-              aria-pressed={themePreference === 'system'}
-              title={t('Theme.System')}
-              aria-label={t('Theme.System')}
-            >
-              <MdOutlineDesktopWindows />
-            </button>
-            <button
-              className={`${style.nav_item} ${style.nav_toggle} ${themePreference === 'dark' ? style.nav_toggle_active : ''}`}
-              onClick={() => handleThemeToggle('dark')}
-              type="button"
-              aria-pressed={themePreference === 'dark'}
-              title={t('Theme.Dark')}
-              aria-label={t('Theme.Dark')}
-            >
-              <AiFillMoon />
-            </button>
-          </div>
+          )}
         </div>
 
-        <button 
-            className={style.hamburger} 
+        <button
+            className={style.hamburger}
             onClick={toggleMenu}
+            type="button"
             aria-label="Toggle menu"
+            aria-expanded={isMenuOpen}
+            aria-controls="mobile-navigation"
         >
             {isMenuOpen ? <FiX /> : <FaBars />}
         </button>
 
-        <div 
+        <div
+            id="mobile-navigation"
+            aria-hidden={!isMenuOpen}
             className={`${style.mobile_menu} ${isMenuOpen ? style.mobile_menu_open : ''}`}
             onClick={closeMenu}
         >
-            <div 
+            <div
                 className={style.mobile_menu_items}
                 onClick={(event) => event.stopPropagation()}
             >
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/' ? style.active : ''}`} 
-                  href='/' 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/' ? style.active : ''}`}
+                  href='/'
                   onClick={closeMenu}
                 >
                   <AiFillHome /> {t('Pages.Home')}
                 </Link>
                 {(blogMode === 'external' && blogUrl) ? (
-                  <a 
-                    className={`${style.mobile_nav_item}`} 
-                    href={blogUrl} 
-                    target="_blank" 
+                  <a
+                    className={`${style.mobile_nav_item}`}
+                    href={blogUrl}
+                    target="_blank"
                     rel="noopener noreferrer"
                     onClick={closeMenu}
                   >
                     <FaBook /> {t('Pages.Blog')}
                   </a>
                 ) : (
-                  <Link 
-                    className={`${style.mobile_nav_item} ${currentPath.startsWith('/blog') ? style.active : ''}`} 
+                  <Link
+                    className={`${style.mobile_nav_item} ${currentPath.startsWith('/blog') ? style.active : ''}`}
                     href='/blog'
                     onClick={closeMenu}
                   >
                     <FaBook /> {t('Pages.Blog')}
                   </Link>
                 )}
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/archive' ? style.active : ''}`} 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/archive' ? style.active : ''}`}
                   href='/archive'
                   onClick={closeMenu}
                 >
                   <FaArchive /> {t('Archive.Title')}
                 </Link>
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/tags' ? style.active : ''}`} 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/tags' ? style.active : ''}`}
                   href='/tags'
                   onClick={closeMenu}
                 >
                   <FaTags /> {t('Pages.Tags')}
                 </Link>
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/categories' ? style.active : ''}`} 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/categories' ? style.active : ''}`}
                   href='/categories'
                   onClick={closeMenu}
                 >
                   <FaFolderOpen /> {t('Pages.Categories')}
                 </Link>
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/links' ? style.active : ''}`} 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/links' ? style.active : ''}`}
                   href='/links'
                   onClick={closeMenu}
                 >
                   <FaLink /> {t('Pages.Links')}
                 </Link>
-                <Link 
-                  className={`${style.mobile_nav_item} ${currentPath === '/subscribe' ? style.active : ''}`} 
+                <Link
+                  className={`${style.mobile_nav_item} ${currentPath === '/subscribe' ? style.active : ''}`}
                   href='/subscribe'
                   onClick={closeMenu}
                 >
                   <FaRss /> {t('Pages.Subscribe')}
                 </Link>
-                
+
                 <div className={style.mobile_controls}>
                     {isI18nEnabled && (
-                        <button 
-                            className={style.mobile_control_btn}  
+                        <button
+                            className={style.mobile_control_btn}
                             onClick={handleMobileLanguageToggle}
                             type="button"
                         >
                             <MdTranslate /> {locale === 'zh-CN' ? 'English' : '中文'}
                         </button>
                     )}
-                    <div className={style.mobile_theme_group} role="group" aria-label={t('Theme.Label')}>
-                        <button
-                            className={`${style.mobile_theme_btn} ${themePreference === 'light' ? style.mobile_theme_btn_active : ''}`}
-                            onClick={() => handleMobileThemeToggle('light')}
-                            type="button"
-                            aria-pressed={themePreference === 'light'}
-                            aria-label={t('Theme.Light')}
-                        >
-                            <AiFillSun />
-                            {themePreference === 'light' && <span>{t('Theme.Light')}</span>}
+                    <button
+                        className={style.mobile_control_btn}
+                        onClick={handleMobileThemeToggle}
+                        type="button"
+                    >
+                        {theme === 'light' ? <><AiFillMoon /> 暗色模式</> : <><AiFillSun /> 亮色模式</>}
+                    </button>
+                    {preference !== 'system' && (
+                        <button className={style.mobile_control_btn} type="button" onClick={() => { setThemePreference('system'); closeMenu(); }}>
+                            <MdBrightnessAuto /> 跟随系统主题
                         </button>
-                        <button
-                            className={`${style.mobile_theme_btn} ${themePreference === 'system' ? style.mobile_theme_btn_active : ''}`}
-                            onClick={() => handleMobileThemeToggle('system')}
-                            type="button"
-                            aria-pressed={themePreference === 'system'}
-                            aria-label={t('Theme.System')}
-                        >
-                            <MdOutlineDesktopWindows />
-                            {themePreference === 'system' && <span>{t('Theme.System')}</span>}
-                        </button>
-                        <button
-                            className={`${style.mobile_theme_btn} ${themePreference === 'dark' ? style.mobile_theme_btn_active : ''}`}
-                            onClick={() => handleMobileThemeToggle('dark')}
-                            type="button"
-                            aria-pressed={themePreference === 'dark'}
-                            aria-label={t('Theme.Dark')}
-                        >
-                            <AiFillMoon />
-                            {themePreference === 'dark' && <span>{t('Theme.Dark')}</span>}
-                        </button>
-                    </div>
+                    )}
                 </div>
             </div>
         </div>

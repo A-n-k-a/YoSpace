@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef } from 'react';
 import { Track, PlayMode } from '../types';
 import { fetchPlaylistData, checkSongAvailability, getSongUrl } from '../services';
+import { readBrowserStorage, writeBrowserStorage } from '@/utils/browserStorage';
 
 interface UsePlaylistReturn {
   playlist: Track[];
@@ -39,6 +40,7 @@ export const usePlaylist = (): UsePlaylistReturn => {
   const [isLoading, setIsLoading] = useState(false);
   const urlCacheRef = useRef<Map<number, string>>(new Map());
   const availabilityCacheRef = useRef<Map<number, boolean>>(new Map());
+  const pendingTracksRef = useRef(new Map<number, Promise<{ url: string | null; error: string | null }>>());
 
   const currentTrack = currentTrackIndex >= 0 && currentTrackIndex < playlist.length 
     ? playlist[currentTrackIndex] 
@@ -54,7 +56,7 @@ export const usePlaylist = (): UsePlaylistReturn => {
         setPlaylist(data.songs);
         
         // 恢复上次播放索引
-        const savedIndex = localStorage.getItem('music_player_index');
+        const savedIndex = readBrowserStorage('localStorage', 'music_player_index');
         let initialIndex = -1;
         
         if (savedIndex) {
@@ -116,7 +118,7 @@ export const usePlaylist = (): UsePlaylistReturn => {
       
       if (newIndex !== -1 && newIndex !== currentTrackIndex) {
         setCurrentTrackIndex(newIndex);
-        localStorage.setItem('music_player_index', newIndex.toString());
+        writeBrowserStorage('localStorage', 'music_player_index', newIndex.toString());
       }
     }
     setPlaylist(newPlaylist);
@@ -130,26 +132,35 @@ export const usePlaylist = (): UsePlaylistReturn => {
 
     const track = playlist[index];
 
-    // 1. 检查可用性
-    const cachedAvailability = availabilityCacheRef.current.get(track.id);
-    const isAvailable = cachedAvailability ?? await checkSongAvailability(track.id);
-    availabilityCacheRef.current.set(track.id, isAvailable);
-    if (!isAvailable) {
-      return { url: null, error: `歌曲 "${track.name}" 暂不可用` };
-    }
-
-    // 2. 获取 URL
     const cachedUrl = urlCacheRef.current.get(track.id);
     if (cachedUrl) {
       return { url: cachedUrl, error: null };
     }
-    const url = await getSongUrl(track.id);
-    if (!url) {
-      return { url: null, error: `无法获取 "${track.name}" 的播放链接` };
-    }
-    urlCacheRef.current.set(track.id, url);
 
-    return { url, error: null };
+    // 预加载和用户点击可能同时准备同一首歌，共用在途请求以避免重复解析。
+    const pendingTrack = pendingTracksRef.current.get(track.id);
+    if (pendingTrack) return pendingTrack;
+
+    const preparation = (async () => {
+      // 可用性检查仅用于失败提示，灰色歌曲仍可能通过匹配音源获得完整链接。
+      const cachedAvailability = availabilityCacheRef.current.get(track.id);
+      const isAvailable = cachedAvailability ?? await checkSongAvailability(track.id);
+      availabilityCacheRef.current.set(track.id, isAvailable);
+      const url = await getSongUrl(track.id);
+      if (!url) {
+        return { url: null, error: isAvailable
+          ? `无法获取 "${track.name}" 的播放链接`
+          : `歌曲 "${track.name}" 暂不可用` };
+      }
+      urlCacheRef.current.set(track.id, url);
+      return { url, error: null };
+    })();
+    pendingTracksRef.current.set(track.id, preparation);
+    try {
+      return await preparation;
+    } finally {
+      pendingTracksRef.current.delete(track.id);
+    }
   }, [playlist]);
 
   return {

@@ -26,11 +26,12 @@ const serverActionsAllowedOrigins = Array.from(
 );
 
 const imageHostnames = parseImageHostnames(process.env.IMAGE_HOSTNAMES);
-const musicApiBase = (process.env.NEXT_PUBLIC_MUSIC_API_BASE || 'https://netmusic.waveyo.cn/').replace(/\/$/, '');
 
 const nextConfig: NextConfig = {
   /* config options here */
+  reactStrictMode: true,
   reactCompiler: true,
+  allowedDevOrigins: parseAllowedOrigins(process.env.ALLOWED_DEV_ORIGINS ?? '192.168.1.3'),
   images: {
     remotePatterns: imageHostnames.map((hostname) => ({
       protocol: 'https',
@@ -42,15 +43,13 @@ const nextConfig: NextConfig = {
     serverActions: {
       allowedOrigins: serverActionsAllowedOrigins.length > 0 ? serverActionsAllowedOrigins : undefined,
     },
-    cssChunking: "strict",
   } as NonNullable<NextConfig['experimental']>,
   async rewrites() {
-    return [
-      {
-        source: '/api/music-proxy/:path*',
-        destination: `${musicApiBase}/:path*`,
-      },
-    ];
+    // NOTE: 仅本地开发启用统计 mock；生产构建不会注册该代理，避免影响 EdgeOne 的 /_eo 路由
+    if (process.env.NODE_ENV !== 'development' || process.env.NEXT_PUBLIC_ANALYTICS_DEV !== 'true') {
+      return [];
+    }
+    return [{ source: '/_eo/:path*', destination: 'http://127.0.0.1:8788/_eo/:path*' }];
   },
 };
 

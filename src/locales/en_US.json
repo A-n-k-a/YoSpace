@@ -20,6 +20,7 @@
     },
     "Blog": {
         "PublishedOn": "Published on",
+        "Views": "{count} views",
         "Pinned": "Pinned posts",
         "Series": "Series",
         "Recommend": "Recommended",
@@ -62,6 +63,53 @@
             "End": "End"
         }
     },
+    "Footer": {
+        "Visitors": "Visited by {count} people"
+    },
+    "Stats": {
+        "Title": "Visit Statistics",
+        "Subtitle": "Aggregated PV/UV, sources, regions and article reads.",
+        "UpdatedAt": "Updated at {time}",
+        "Refresh": "Refresh",
+        "Refreshing": "Refreshing...",
+        "Loading": "Loading statistics...",
+        "Error": "Failed to load statistics",
+        "Retry": "Retry",
+        "RefreshError": "Refresh failed; showing previous data",
+        "HistoryIncomplete": "Some historical statistics are unavailable. Trends, rankings and regions may be incomplete. Please refresh later.",
+        "RankingRange": "Pages, sources, devices and regions: {from} to {to} (UTC+8, last 30 days). Article reads are lifetime totals.",
+        "Empty": "No data yet",
+        "TotalVisitors": "Total visitors",
+        "TodayPV": "Page views today (PV)",
+        "TodayUV": "Visitors today (UV)",
+        "MonthUV": "Visitors this month (UV)",
+        "TrendTitle": "Traffic trend",
+        "PV": "PV",
+        "UV": "UV",
+        "TopPages": "Top pages",
+        "Sources": "Sources",
+        "Countries": "Countries / regions",
+        "Devices": "Devices",
+        "TopPosts": "Article reads",
+        "CnProvinces": "Mainland provinces",
+        "ForeignCountries": "Other countries / regions",
+        "Cities": "Cities",
+        "BackToProvinces": "Back to provinces",
+        "ViewCities": "Cities",
+        "UnknownCity": "Unknown city",
+        "ViewAll": "View all ({count})",
+        "Close": "Close",
+        "SearchPlaceholder": "Search...",
+        "NoMatch": "No matches",
+        "TrendAll": "View all {count} days",
+        "Date": "Date",
+        "Direct": "Direct",
+        "Internal": "Internal",
+        "Unknown": "Unknown",
+        "DeviceMobile": "Mobile",
+        "DeviceTablet": "Tablet",
+        "DeviceDesktop": "Desktop"
+    },
     "Archive": {
         "Title": "Archive"
     },
@@ -81,6 +129,9 @@
         },
         "Placeholder": "Search by title or description...",
         "NoResult": "No matching posts found",
+        "Hint": "Enter keywords to search posts",
+        "ResultCount": "{count} posts found",
+        "Retry": "Retry",
         "InputLabel": "Search"
     },
     "Subscribe": {

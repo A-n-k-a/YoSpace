@@ -3,41 +3,19 @@ import { cookies, headers } from "next/headers";
 import "./globals.css";
 import Header from "@/components/Common/Header/Header";
 import ClientShell from "@/components/Common/ClientShell";
+import AnalyticsTracker from "@/components/Common/AnalyticsTracker";
 import { I18nProvider } from "@/context/I18nContext";
-
-const themeInitScript = `
-  (() => {
-    try {
-      const saved = window.localStorage.getItem('theme');
-      const explicit = saved === 'light' || saved === 'dark';
-      if (saved && !explicit) {
-        window.localStorage.removeItem('theme');
-      }
-      const theme = explicit
-        ? saved
-        : window.matchMedia('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light';
-
-      document.body.className = theme;
-      document.body.setAttribute('data-theme', theme);
-    } catch (e) {
-    }
-  })();
-`;
+import PageReadiness from "@/components/Common/PageReadiness";
+import { resolveRequestLocale } from '@/utils/requestLocale';
+import { seoConfig } from '@/utils/seo';
+import { themeInitScript } from '@/utils/theme';
 
 const localeInitScript = `
   (() => {
     try {
       const flag = ${JSON.stringify(process.env.NEXT_PUBLIC_I18N ?? "")};
       const isEnabled = !flag || flag === 'true';
-      if (!isEnabled) {
-        const titleZh = ${JSON.stringify(process.env.NEXT_PUBLIC_SITE_TITLE || "YoSpace")};
-        if (titleZh) {
-          document.title = titleZh;
-        }
-        return;
-      }
+      if (!isEnabled) return;
 
       const saved = window.localStorage.getItem('locale');
       const browserLang = (window.navigator.language || '').toLowerCase();
@@ -53,22 +31,22 @@ const localeInitScript = `
       document.cookie = 'locale=' + locale + '; path=/; max-age=31536000; samesite=lax';
       document.documentElement.lang = locale;
 
-      const titleZh = ${JSON.stringify(process.env.NEXT_PUBLIC_SITE_TITLE || "YoSpace")};
-      const titleEn = ${JSON.stringify(process.env.NEXT_PUBLIC_SITE_TITLE_EN || process.env.NEXT_PUBLIC_SITE_TITLE || "YoSpace")};
-
-      if (locale === 'en-US' && titleEn) {
-        document.title = titleEn;
-      } else if (titleZh) {
-        document.title = titleZh;
-      }
     } catch (e) {
     }
   })();
 `;
 
 export const metadata: Metadata = {
-  title: process.env.NEXT_PUBLIC_SITE_TITLE || "YoSpace",
-  description: process.env.NEXT_PUBLIC_SITE_DESCRIPTION || "从群众出发，扎根群众。向前，无限进步",
+  metadataBase: new URL(seoConfig.siteUrl),
+  title: seoConfig.defaultTitle,
+  description: seoConfig.defaultDescription,
+  verification: {
+    google: process.env.GOOGLE_SITE_VERIFICATION,
+    other: {
+      ...(process.env.BING_SITE_VERIFICATION && { 'msvalidate.01': process.env.BING_SITE_VERIFICATION }),
+      ...(process.env.BAIDU_SITE_VERIFICATION && { 'baidu-site-verification': process.env.BAIDU_SITE_VERIFICATION }),
+    },
+  },
   icons: {
     icon: [
       {
@@ -127,17 +105,11 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const cookieStore = await cookies();
-  const savedLocale = cookieStore.get('locale')?.value;
-  const requestHeaders = await headers();
-  const acceptLang = requestHeaders.get('accept-language')?.toLowerCase() || '';
-  const htmlLang = savedLocale === 'en-US'
-    ? 'en-US'
-    : savedLocale === 'zh-CN'
-      ? 'zh-CN'
-      : acceptLang.startsWith('en')
-        ? 'en-US'
-        : 'zh-CN';
+  let htmlLang: 'zh-CN' | 'en-US' = 'zh-CN';
+  if (process.env.NEXT_PUBLIC_I18N !== 'false') {
+    const [cookieStore, requestHeaders] = await Promise.all([cookies(), headers()]);
+    htmlLang = resolveRequestLocale(cookieStore.get('locale')?.value, requestHeaders.get('accept-language') || '');
+  }
   const rssFeedPath = process.env.NEXT_PUBLIC_RSS_FEED_PATH || "/feeds/rss.xml";
   const atomFeedPath = process.env.NEXT_PUBLIC_ATOM_FEED_PATH || "/feeds/atom.xml";
   const bgLight = process.env.NEXT_PUBLIC_BG_IMAGE_LIGHT || '';
@@ -150,21 +122,24 @@ export default async function RootLayout({
   `;
 
   return (
-    <html lang={htmlLang}>
+    <html lang={htmlLang} suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <link rel="alternate" type="application/rss+xml" href={rssFeedPath} title="RSS订阅" />
         <link rel="alternate" type="application/atom+xml" href={atomFeedPath} title="ATOM订阅" />
       </head>
       <body suppressHydrationWarning>
         <style dangerouslySetInnerHTML={{ __html: bgStyle }} />
         <script dangerouslySetInnerHTML={{ __html: localeInitScript }} />
-        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
-        <I18nProvider>
+        <I18nProvider initialLocale={htmlLang}>
           <Header />
+          <PageReadiness>
           <main style={{ minHeight: '100vh' }}>
             {children}
           </main>
+          </PageReadiness>
           <ClientShell />
+          <AnalyticsTracker />
         </I18nProvider>
       </body>
     </html>

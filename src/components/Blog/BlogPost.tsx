@@ -1,18 +1,25 @@
 "use client";
 
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/Common/TransitionLink';
 import style from './BlogPost.module.css';
 import Background from '../Common/Background/Background';
 import { useI18n } from '@/context/I18nContext';
 import type { PostContentResponse, PostItem } from '@/utils/content/local';
 import { BlogPostMarkdown } from './Post/BlogPostMarkdown';
-import { extractTocFromMarkdown, type TocItem } from './Post/markdownUtils';
+import { readBrowserStorage, writeBrowserStorage } from '@/utils/browserStorage';
+import { extractTocFromMarkdown } from './Post/markdownUtils';
+import { usePageReadyTask, usePageVisible } from '@/components/Common/PageReadiness';
+import { seoConfig, toSeoDate } from '@/utils/seo';
+import { useTocViewport } from './Post/useTocViewport';
+import { interpolateCount } from '@/utils/analytics/pageView';
 
 interface BlogPostProps {
     initialContent?: PostContentResponse;
     initialLocale?: string;
+    initialRelatedPosts?: PostItem[];
+    relatedSlot?: React.ReactNode;
 }
 
 /**
@@ -23,47 +30,52 @@ interface BlogPostProps {
  * 支持服务端预渲染注入的初始内容，避免首屏重复请求。
  * 使用 ReactMarkdown 渲染 Markdown，并对链接、图片与代码块做安全与样式增强。
  */
-const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) => {
+const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale, initialRelatedPosts, relatedSlot }) => {
     // 获取路由参数
     const params = useParams();
     const slug = params?.slug as string;
     const { t, locale } = useI18n();
+    const pageVisible = usePageVisible();
 
     const [status, setStatus] = useState<"Loading" | "Error" | "Done">(
         initialContent ? "Done" : "Loading"
     );
     const [articleContent, setArticleContent] = useState<PostContentResponse | null>(initialContent || null);
     const [errorMsg, setErrorMsg] = useState<string>("");
-    const [seriesPosts, setSeriesPosts] = useState<PostItem[]>([]);
-    const [recommendPosts, setRecommendPosts] = useState<PostItem[]>([]);
-    const [tocItems, setTocItems] = useState<TocItem[]>([]);
+    const [postViewCount, setPostViewCount] = useState<number | null>(null);
+    const [seriesPosts, setSeriesPosts] = useState<PostItem[]>(() => initialRelatedPosts?.filter(item => item.series && item.series.id === initialContent?.series?.id) || []);
+    const [recommendPosts, setRecommendPosts] = useState<PostItem[]>(() => initialRelatedPosts?.filter(item => item.isRecommended && item.slug !== slug).slice(0, 4) || []);
+    const tocItems = useMemo(() => extractTocFromMarkdown(articleContent?.content || ''), [articleContent?.content]);
     const [isTocOpen, setIsTocOpen] = useState(false);
-    const [isDeferredReady, setIsDeferredReady] = useState(false);
+    const queryLocale = locale === 'zh-CN' ? 'zh-CN' : 'en';
+    usePageReadyTask(status === 'Loading');
+
+    // NOTE: 阅读量是聚合计数，接口失败或未启用统计时保持隐藏，不阻塞正文渲染
+    useEffect(() => {
+        if (!slug || process.env.NEXT_PUBLIC_ANALYTICS_ENABLED === 'false') return;
+        if (process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_ANALYTICS_DEV !== 'true') return;
+        const controller = new AbortController();
+        fetch(`/_eo/post-stats?slug=${encodeURIComponent(slug)}`, { signal: controller.signal })
+            .then((response) => (response.ok ? response.json() : null))
+            .then((data) => {
+                const count = Number(data?.pv);
+                if (Number.isFinite(count) && count >= 0) setPostViewCount(count);
+            })
+            .catch(() => {});
+        return () => controller.abort();
+    }, [slug]);
     const [isCompactToc, setIsCompactToc] = useState(false);
     const postMainRef = useRef<HTMLDivElement | null>(null);
     const tocRef = useRef<HTMLElement | null>(null);
-    const loadingStateRef = useRef(false);
+    const floatingTocRef = useRef<HTMLDivElement | null>(null);
+    useTocViewport(tocRef, !isCompactToc && tocItems.length > 0);
+    useTocViewport(floatingTocRef, isCompactToc && tocItems.length > 0);
     const restoredScrollRef = useRef(false);
     const restoreScrollYRef = useRef<number | null>(null);
     const scrollStorageKey = slug
         ? `scroll:post:${slug}:${locale}`
         : `scroll:post:unknown:${locale}`;
 
-    /**
-     * 触发全局过渡页展示，用于文章切换与返回列表。
-     *
-     * 使用示例：
-     * triggerTransition();
-     *
-     * @returns void
-     */
-    const triggerTransition = () => {
-        if (typeof window === 'undefined') return;
-        window.dispatchEvent(new CustomEvent("app-transition-start"));
-    };
-
-    // NOTE: 通过标记首渲染，在有服务端初始内容时避免重复请求
-    const isFirstRender = useRef(true);
 
     /**
      * NOTE: 将 ISO 时间字符串转换为本地化日期文案
@@ -85,18 +97,15 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
     };
 
     useEffect(() => {
+        const controller = new AbortController();
         const fetchData = async () => {
             // NOTE: 将上下文中的语言映射为内容文件使用的语言标识
             const queryLocale = locale === 'zh-CN' ? 'zh-CN' : 'en';
 
-            if (isFirstRender.current) {
-                isFirstRender.current = false;
-                // 如果有初始内容，且语言匹配，则跳过
-                if (initialContent) {
-                    if (initialLocale === queryLocale || (initialLocale === 'en' && queryLocale === 'en')) {
-                        return;
-                    }
-                }
+            if (initialContent && initialLocale === queryLocale) {
+                setArticleContent(initialContent);
+                setStatus('Done');
+                return;
             }
 
             try {
@@ -109,14 +118,16 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                 
                 setStatus("Loading");
                 // NOTE: 通过 API Route 访问本地 Markdown 文章内容
-                const response = await fetch(`/api/blog/post?slug=${encodeURIComponent(slug)}&locale=${encodeURIComponent(queryLocale)}`);
+                const response = await fetch(`/api/blog/post?slug=${encodeURIComponent(slug)}&locale=${encodeURIComponent(queryLocale)}`, { signal: controller.signal });
                 if (!response.ok) {
                     throw new Error(`Failed to fetch post: ${response.status}`);
                 }
                 const res = await response.json();
+                if (controller.signal.aborted) return;
                 setArticleContent(res as PostContentResponse);
                 setStatus("Done");
             } catch (error) {
+                if (controller.signal.aborted) return;
                 console.error('Error fetching blog post:', error);
                 setStatus("Error");
                 // NOTE: 对用户只展示统一错误提示，隐藏服务端具体异常信息，防止后端信息泄露
@@ -125,22 +136,8 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
         };
         
         fetchData();
+        return () => controller.abort();
     }, [slug, locale, initialContent, initialLocale, t]);
-
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        if (status === "Loading") {
-            if (!loadingStateRef.current) {
-                loadingStateRef.current = true;
-                window.dispatchEvent(new CustomEvent("app-transition-start"));
-            }
-            return;
-        }
-        if (loadingStateRef.current) {
-            loadingStateRef.current = false;
-        }
-        window.dispatchEvent(new CustomEvent("app-transition-end"));
-    }, [status]);
 
     /**
      * 重置详情页滚动恢复状态，避免跨文章误恢复。
@@ -165,7 +162,7 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
      */
     useEffect(() => {
         if (typeof window === 'undefined') return;
-        const raw = window.sessionStorage.getItem(scrollStorageKey);
+        const raw = readBrowserStorage('sessionStorage', scrollStorageKey);
         if (!raw) return;
         try {
             const parsed = JSON.parse(raw) as { scrollY?: number };
@@ -200,7 +197,7 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
             window.requestAnimationFrame(() => {
                 ticking = false;
                 const payload = { scrollY: window.scrollY };
-                window.sessionStorage.setItem(scrollStorageKey, JSON.stringify(payload));
+                writeBrowserStorage('sessionStorage', scrollStorageKey, JSON.stringify(payload));
             });
         };
         window.addEventListener("scroll", handleScroll, { passive: true });
@@ -218,12 +215,12 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
     useEffect(() => {
         if (typeof window === 'undefined') return;
         if (status !== "Done") return;
-        if (!isDeferredReady) return;
+        if (!pageVisible) return;
         if (restoredScrollRef.current) return;
         if (restoreScrollYRef.current === null) return;
         restoredScrollRef.current = true;
         window.scrollTo({ top: restoreScrollYRef.current, behavior: "auto" });
-    }, [isDeferredReady, status]);
+    }, [status, pageVisible]);
 
     const showCategory = process.env.NEXT_PUBLIC_BLOG_CATEGORY_ENABLED !== 'false';
     const showTags = process.env.NEXT_PUBLIC_BLOG_TAGS_ENABLED !== 'false';
@@ -267,20 +264,32 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
     };
 
     useEffect(() => {
-        const shouldLoadRelated = status === 'Done' && articleContent && isDeferredReady;
-        if (!shouldLoadRelated) {
+        const shouldLoadRelated = status === 'Done' && articleContent;
+        if (!shouldLoadRelated || (!showSeries && process.env.NEXT_PUBLIC_BLOG_RECOMMEND_ENABLED === 'false')) {
             return;
         }
+
+        if (relatedSlot && initialLocale === queryLocale) return;
+
+        if (initialRelatedPosts && initialLocale === queryLocale) {
+            setSeriesPosts(initialRelatedPosts.filter(item => item.series && item.series.id === articleContent.series?.id));
+            setRecommendPosts(initialRelatedPosts.filter(item => item.isRecommended && item.slug !== slug).slice(0, 4));
+            return;
+        }
+        const controller = new AbortController();
+        let active = true;
+        const timeout = window.setTimeout(() => controller.abort(), 8000);
 
         const loadRelated = async () => {
             const queryLocale = locale === 'zh-CN' ? 'zh-CN' : 'en';
             const limit = Number.parseInt(process.env.NEXT_PUBLIC_BLOG_RELATED_LIMIT || '50', 10) || 50;
             try {
-                const response = await fetch(`/api/blog/list?offset=0&limit=${encodeURIComponent(String(limit))}&locale=${encodeURIComponent(queryLocale)}`);
+                const response = await fetch(`/api/blog/list?offset=0&limit=${encodeURIComponent(String(limit))}&locale=${encodeURIComponent(queryLocale)}`, { signal: controller.signal });
                 if (!response.ok) {
                     return;
                 }
                 const data = await response.json() as { items?: PostItem[] };
+                if (!active) return;
                 const items = Array.isArray(data.items) ? data.items : [];
 
                 if (showSeries && articleContent.series) {
@@ -314,36 +323,17 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                     setRecommendPosts([]);
                 }
             } catch {
+                if (!active) return;
+                setSeriesPosts([]);
+                setRecommendPosts([]);
+            } finally {
+                clearTimeout(timeout);
             }
         };
 
         loadRelated();
-    }, [status, articleContent, locale, slug, showSeries, isDeferredReady]);
-
-    useEffect(() => {
-        if (!isDeferredReady) {
-            setTocItems([]);
-            return;
-        }
-        if (articleContent?.content) {
-            setTocItems(extractTocFromMarkdown(articleContent.content));
-        } else {
-            setTocItems([]);
-        }
-    }, [articleContent, isDeferredReady]);
-
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        const schedule = (callback: () => void) => {
-            if (typeof window.requestIdleCallback === 'function') {
-                const idleId = window.requestIdleCallback(() => callback(), { timeout: 1200 });
-                return () => window.cancelIdleCallback(idleId);
-            }
-            const timer = window.setTimeout(callback, 200);
-            return () => window.clearTimeout(timer);
-        };
-        return schedule(() => setIsDeferredReady(true));
-    }, []);
+        return () => { active = false; controller.abort(); clearTimeout(timeout); };
+    }, [status, articleContent, locale, slug, showSeries, initialRelatedPosts, initialLocale, queryLocale, relatedSlot]);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
@@ -358,8 +348,11 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
             const gap = Number.parseFloat(gapValue) || 0;
             const tocWidth = tocRef.current?.getBoundingClientRect().width || 280;
             const minContentWidth = 760;
+            // NOTE: 1100px 以下右侧目录预留区被移除（见 CSS 媒体查询），统一使用悬浮目录；
+            //       更宽的视口再按剩余可用宽度判断，避免桌面目录与正文重叠。
+            const compactByViewport = window.innerWidth <= 1100;
             const available = rect.width - tocWidth - gap;
-            setIsCompactToc(available < minContentWidth);
+            setIsCompactToc(compactByViewport || available < minContentWidth);
         };
         const scheduleUpdate = () => {
             if (rafId) {
@@ -399,8 +392,8 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
 
     return (
         <div className={style.post_wrapper}>
-            <div className={style.post_container}>
-                <Link href="/blog" className={style.post_backlink} onClick={triggerTransition}>
+            <article className={style.post_container} lang={articleContent?.locale}>
+                <Link href="/blog" className={style.post_backlink}>
                     &lt; Back to blog list
                 </Link>
                 {showCategory && categoryLabel && articleContent?.category?.id && (
@@ -420,10 +413,22 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                                 : t('Status.Loading')
                     }
                 </h1>
+                {status === 'Done' && articleContent && (
+                    <div className={style.post_date}>作者：{articleContent.author || seoConfig.siteName}</div>
+                )}
                 {
                     status === "Done" && articleContent?.publishedTime && (
                         <div className={style.post_date}>
-                            {t('Blog.PublishedOn')} {formatDate(articleContent.publishedTime)}
+                            {t('Blog.PublishedOn')} <time dateTime={toSeoDate(articleContent.publishedTime)}>{formatDate(articleContent.publishedTime)}</time>
+                            {articleContent.updatedTime && toSeoDate(articleContent.updatedTime) !== toSeoDate(articleContent.publishedTime) && (
+                                <> · 更新于 <time dateTime={toSeoDate(articleContent.updatedTime)}>{formatDate(articleContent.updatedTime)}</time></>
+                            )}
+                            {postViewCount !== null && (
+                                <span className={style.post_views}>
+                                    {' · '}
+                                    {interpolateCount(t('Blog.Views'), postViewCount, locale)}
+                                </span>
+                            )}
                         </div>
                     )
                 }
@@ -444,7 +449,7 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                     </div>
                 )}
                 <div className={style.post_main} ref={postMainRef}>
-                    {isDeferredReady && tocItems.length > 0 && !isCompactToc && (
+                    {tocItems.length > 0 && !isCompactToc && (
                         <nav
                             ref={tocRef}
                             className={style.post_toc}
@@ -473,26 +478,26 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                             </div>
                         </nav>
                     )}
-                    <div className={style.post_content}>
+                    <div className={style.post_content} data-post-content>
                         {status === "Done" && articleContent ? (
-                            <BlogPostMarkdown content={articleContent.content} locale={locale} deferHeavy={!isDeferredReady} />
+                            <BlogPostMarkdown content={articleContent.content} locale={locale} />
                         ) : status === "Error" ? (
                             <>
                                 <div className={style.tip_error}>{t('Status.Error')}</div>
                                 <div className={style.tip_error_details} id="error_details">{errorMsg}</div>
                                 <div className={style.tip_error_details}>
-                                    <Link href="/blog" className={style.post_backlink_inline} onClick={triggerTransition}>
+                                    <Link href="/blog" className={style.post_backlink_inline}>
                                         {t('Error.BackToBlog')}
                                     </Link>
                                 </div>
                             </>
                         ) : (
-                            <div className={style.tip_loading}>{t('Status.Loading')}</div>
+                            null
                         )}
                         {
                             status === "Done"
                                 ? (
-                                    <Link href="/blog" className={style.post_backlink_inline} onClick={triggerTransition}>
+                                    <Link href="/blog" className={style.post_backlink_inline}>
                                         {`< Back to blog list`}
                                     </Link>
                                 )
@@ -500,45 +505,49 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                         }
                     </div>
                 </div>
-                {isDeferredReady && showSeries && articleContent?.series && seriesPosts.length > 1 && (
+                {initialLocale === queryLocale && relatedSlot}
+                {(!relatedSlot || initialLocale !== queryLocale) && showSeries && articleContent?.series && seriesPosts.length > 1 && (
                     <section className={style.post_series_section}>
                         <h2 className={style.post_series_title}>{t('Blog.Series')}</h2>
                         <ul className={style.post_series_list}>
                             {seriesPosts.map(item => (
                                 <li key={item.slug} className={item.slug === slug ? style.post_series_item_active : style.post_series_item}>
-                                    <Link href={`/blog/${item.slug}`} onClick={triggerTransition}>{item.title}</Link>
+                                    <Link href={`/blog/${item.slug}`}>{item.title}</Link>
                                 </li>
                             ))}
                         </ul>
                     </section>
                 )}
-                {isDeferredReady && process.env.NEXT_PUBLIC_BLOG_RECOMMEND_ENABLED !== 'false' && recommendPosts.length > 0 && (
+                {(!relatedSlot || initialLocale !== queryLocale) && process.env.NEXT_PUBLIC_BLOG_RECOMMEND_ENABLED !== 'false' && recommendPosts.length > 0 && (
                     <section className={style.post_recommend_section}>
                         <h2 className={style.post_recommend_title}>{t('Blog.Recommend')}</h2>
                         <ul className={style.post_recommend_list}>
                             {recommendPosts.map(item => (
                                 <li key={item.slug} className={style.post_recommend_item}>
-                                    <Link href={`/blog/${item.slug}`} onClick={triggerTransition}>{item.title}</Link>
+                                    <Link href={`/blog/${item.slug}`}>{item.title}</Link>
                                 </li>
                             ))}
                         </ul>
                     </section>
                 )}
-            </div>
-            {isDeferredReady && tocItems.length > 0 && isCompactToc && (
-                <div className={style.post_toc_container}>
+            </article>
+            {tocItems.length > 0 && isCompactToc && (
+                <div ref={floatingTocRef} className={style.post_toc_container}>
                     <button
                         type="button"
                         className={`${style.post_toc_toggle} ${isTocOpen ? style.post_toc_toggle_open : ''}`}
                         onClick={() => setIsTocOpen(!isTocOpen)}
                         aria-label={locale === 'zh-CN' ? '切换目录' : 'Toggle table of contents'}
+                        aria-expanded={isTocOpen}
+                        aria-controls="post-toc-panel"
+                        data-toc-toggle
                     >
                         <span className={style.post_toc_toggle_icon}>
                             {isTocOpen ? '×' : '☰'}
                         </span>
                     </button>
                     {isTocOpen && (
-                        <div className={style.post_toc_panel}>
+                        <nav id="post-toc-panel" className={style.post_toc_panel} aria-label={locale === 'zh-CN' ? '文章目录' : 'Table of contents'}>
                             <div className={style.post_toc_panel_header}>
                                 <div className={style.post_toc_title}>
                                     {locale === 'zh-CN' ? '目录' : 'Contents'}
@@ -570,7 +579,7 @@ const BlogPost: React.FC<BlogPostProps> = ({ initialContent, initialLocale }) =>
                                     ))}
                                 </ul>
                             </div>
-                        </div>
+                        </nav>
                     )}
                 </div>
             )}

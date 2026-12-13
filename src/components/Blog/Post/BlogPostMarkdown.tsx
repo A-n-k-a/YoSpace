@@ -1,6 +1,6 @@
-import React, { useEffect, useId, useState, Suspense } from 'react';
-import Link from 'next/link';
-import Image from 'next/image';
+import React, { useEffect, useId, useState } from 'react';
+import Link from '@/components/Common/TransitionLink';
+import PostImage from './PostImage';
 import ReactMarkdown from 'react-markdown';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -8,7 +8,10 @@ import rehypeRaw from 'rehype-raw';
 import style from '../BlogPost.module.css';
 import ImageSharpenFilter from './ImageSharpenFilter';
 import MarkdownImageLightbox from './MarkdownImageLightbox';
-const LazyCodeBlock = React.lazy(() => import('../CodeBlock'));
+import CodeBlock from './LazyCodeBlock';
+import PlainCodeBlock from '../PlainCodeBlock';
+import StreamingText, { finishStreamingWithin } from './StreamingText';
+import { useViewportEntry } from './useViewportEntry';
 import {
     slugifyHeading,
     transformTabsSyntax,
@@ -25,12 +28,18 @@ interface MarkdownTabsProps {
 interface BlogPostMarkdownProps {
     content: string;
     locale: string;
-    deferHeavy?: boolean;
 }
 
 interface MermaidBlockProps {
     code: string;
 }
+
+type MermaidTheme = 'light' | 'dark';
+
+const getMermaidTheme = (): MermaidTheme => {
+    if (typeof document === 'undefined') return 'light';
+    return document.body.dataset.theme === 'dark' ? 'dark' : 'light';
+};
 
 const MarkdownTabs: React.FC<MarkdownTabsProps> = ({ children }) => {
     const [activeIndex, setActiveIndex] = useState(0);
@@ -72,6 +81,8 @@ const MarkdownTabs: React.FC<MarkdownTabsProps> = ({ children }) => {
 const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     const [svg, setSvg] = useState('');
     const [hasError, setHasError] = useState(false);
+    const { ref: viewportRef, entered } = useViewportEntry<HTMLDivElement>();
+    const [theme, setTheme] = useState<MermaidTheme>(getMermaidTheme);
     const [scale, setScale] = useState(1);
     const [offset, setOffset] = useState({ x: 0, y: 0 });
     const [isDragging, setIsDragging] = useState(false);
@@ -79,12 +90,22 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     const [isFullscreen, setIsFullscreen] = useState(false);
     const reactId = useId().replace(/:/g, '');
     const wrapperRef = React.useRef<HTMLDivElement | null>(null);
+    const setWrapperRef = React.useCallback((element: HTMLDivElement | null) => {
+        wrapperRef.current = element;
+        viewportRef.current = element;
+    }, [viewportRef]);
     const dragStateRef = React.useRef({
         startX: 0,
         startY: 0,
         originX: 0,
         originY: 0,
         pointerId: -1,
+    });
+    const touchPointersRef = React.useRef(new Map<number, { x: number; y: number }>());
+    const pinchStateRef = React.useRef({
+        active: false,
+        startDistance: 0,
+        startScale: 1,
     });
     const offsetRef = React.useRef(offset);
     offsetRef.current = offset;
@@ -111,21 +132,58 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     };
 
     useEffect(() => {
+        if (!entered) return;
+        const observer = new MutationObserver(() => {
+            setTheme(getMermaidTheme());
+        });
+        observer.observe(document.body, { attributes: true, attributeFilter: ['data-theme'] });
+        return () => observer.disconnect();
+    }, [entered]);
+
+    useEffect(() => {
+        if (!entered) return;
+        const currentTheme = getMermaidTheme();
+        if (currentTheme !== theme) {
+            setTheme(currentTheme);
+            return;
+        }
         let isActive = true;
         const render = async () => {
             try {
                 const mermaidModule = await import('mermaid');
                 const mermaid = mermaidModule.default ?? mermaidModule;
+                const isDark = theme === 'dark';
                 mermaid.initialize({
                     startOnLoad: false,
                     securityLevel: 'strict',
+                    theme: isDark ? 'dark' : 'default',
+                    themeVariables: isDark ? {
+                        background: '#2e2e2e',
+                        primaryColor: '#454545',
+                        primaryTextColor: '#f5f5f5',
+                        primaryBorderColor: '#d28484',
+                        lineColor: '#f2f2f2',
+                        textColor: '#f5f5f5',
+                        nodeTextColor: '#f5f5f5',
+                        edgeLabelBackground: '#3b3b3b',
+                    } : {
+                        background: '#ffffff',
+                        primaryColor: '#ececff',
+                        primaryTextColor: '#333333',
+                        primaryBorderColor: '#9370db',
+                        lineColor: '#333333',
+                        textColor: '#333333',
+                        nodeTextColor: '#333333',
+                        edgeLabelBackground: '#ffffff',
+                    },
                 });
                 const { svg } = await mermaid.render(`mermaid-${reactId}`, code);
                 if (!isActive) return;
                 setSvg(svg);
                 setHasError(false);
-            } catch {
+            } catch (error) {
                 if (!isActive) return;
+                console.error('Mermaid 图表渲染失败：', error);
                 setHasError(true);
             }
         };
@@ -137,9 +195,10 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
         return () => {
             isActive = false;
         };
-    }, [code, reactId]);
+    }, [code, reactId, theme, entered]);
 
     useEffect(() => {
+        if (!entered) return;
         const handleChange = () => {
             const isActive = document.fullscreenElement === wrapperRef.current;
             setIsFullscreen(isActive);
@@ -151,25 +210,52 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
         return () => {
             document.removeEventListener('fullscreenchange', handleChange);
         };
-    }, []);
+    }, [entered]);
 
     if (hasError || !svg) {
         return (
-            <Suspense fallback={(
-                <code className={style.md_code_plain}>
-                    {code}
-                </code>
-            )}>
-                <LazyCodeBlock language="mermaid" value={code} />
-            </Suspense>
+            <div ref={setWrapperRef} className={style.md_mermaid_placeholder}
+                aria-busy={entered && !hasError} data-diagram-pending={entered && !hasError}
+                data-lazy-diagram={hasError ? 'error' : entered ? 'loading' : 'idle'}>
+                {hasError ? <p role="alert">图表加载失败，以下为源代码。</p>
+                    : <span className="page_transition_mark" role="status" aria-label="正在准备图表" style={{ display: 'block', margin: '1.5rem auto' }} />}
+                <details open={hasError}>
+                    <summary>查看图表源码</summary>
+                    <PlainCodeBlock language="mermaid" value={code} />
+                </details>
+            </div>
         );
     }
 
     const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-        if (!panEnabled && !isFullscreen) return;
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         const target = event.currentTarget;
-        target.setPointerCapture(event.pointerId);
+        if (typeof target.setPointerCapture === 'function') {
+            target.setPointerCapture(event.pointerId);
+        }
+
+        if (event.pointerType === 'touch') {
+            const pointers = touchPointersRef.current;
+            pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+            if (pointers.size === 2) {
+                const [{ x: firstX, y: firstY }, { x: secondX, y: secondY }] = [...pointers.values()];
+                const deltaX = secondX - firstX;
+                const deltaY = secondY - firstY;
+                pinchStateRef.current = {
+                    active: true,
+                    startDistance: Math.hypot(deltaX, deltaY),
+                    startScale: scale,
+                };
+                setIsDragging(false);
+                return;
+            }
+
+            // A single touch is allowed to start panning only when panning is enabled.
+            // The pointer is still tracked so a second touch can promote the gesture to pinch zoom.
+            if (!panEnabled && !isFullscreen) return;
+        }
+
         dragStateRef.current = {
             startX: event.clientX,
             startY: event.clientY,
@@ -181,6 +267,30 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     };
 
     const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (event.pointerType === 'touch') {
+            const pointers = touchPointersRef.current;
+            const currentPointer = pointers.get(event.pointerId);
+            if (currentPointer) {
+                pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+            }
+
+            if (pinchStateRef.current.active && pointers.size >= 2) {
+                const [{ x: firstX, y: firstY }, { x: secondX, y: secondY }] = [...pointers.values()];
+                const deltaX = secondX - firstX;
+                const deltaY = secondY - firstY;
+                const distance = Math.hypot(deltaX, deltaY);
+                const { startDistance, startScale } = pinchStateRef.current;
+                if (startDistance > 0) {
+                    event.preventDefault();
+                    setScale(clampScale(startScale * (distance / startDistance)));
+                }
+                return;
+            }
+
+            // Never let a touch that belongs to a pinch gesture fall through to single-finger panning.
+            if (pinchStateRef.current.active) return;
+        }
+
         if (!isDragging) return;
         if (dragStateRef.current.pointerId !== event.pointerId) return;
         const deltaX = event.clientX - dragStateRef.current.startX;
@@ -200,8 +310,29 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     };
 
     const handlePointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (event.pointerType === 'touch') {
+            touchPointersRef.current.delete(event.pointerId);
+            if (pinchStateRef.current.active) {
+                if (typeof event.currentTarget.hasPointerCapture === 'function'
+                    && event.currentTarget.hasPointerCapture(event.pointerId)) {
+                    event.currentTarget.releasePointerCapture(event.pointerId);
+                }
+                // Do not promote the remaining finger to a drag. A fresh touch is required,
+                // which prevents an accidental jump when pinch zoom ends.
+                if (touchPointersRef.current.size < 2) {
+                    pinchStateRef.current = { active: false, startDistance: 0, startScale: scale };
+                    dragStateRef.current.pointerId = -1;
+                    setIsDragging(false);
+                }
+                return;
+            }
+        }
+
         if (dragStateRef.current.pointerId !== event.pointerId) return;
-        event.currentTarget.releasePointerCapture(event.pointerId);
+        if (typeof event.currentTarget.hasPointerCapture === 'function'
+            && event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+        }
         setIsDragging(false);
     };
 
@@ -213,7 +344,9 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
     };
 
     return (
-        <div className={`${style.md_mermaid} ${isFullscreen ? style.md_mermaid_fullscreen : ''}`} ref={wrapperRef}>
+        <div className={`${style.md_mermaid} ${isFullscreen ? style.md_mermaid_fullscreen : ''}`} ref={setWrapperRef} data-lazy-diagram="ready"
+            onPointerDownCapture={() => finishStreamingWithin(wrapperRef.current)}
+            onFocusCapture={() => finishStreamingWithin(wrapperRef.current)}>
             <div className={style.md_mermaid_toolbar}>
                 <button
                     type="button"
@@ -266,11 +399,13 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code }) => {
                 role="img"
                 aria-label="Mermaid diagram"
             >
-                <div
+                <StreamingText as="div" variant="diagram">
+                  <div
                     className={style.md_mermaid_content}
                     style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
                     dangerouslySetInnerHTML={{ __html: svg }}
                 />
+                </StreamingText>
             </div>
             {isFullscreen ? (
                 <button
@@ -321,31 +456,23 @@ type MarkdownComponents = Components & {
     tabs?: React.ComponentType<{ children?: React.ReactNode }>;
 };
 
-export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, locale, deferHeavy = false }) => {
-    const [isHeavyReady, setIsHeavyReady] = useState(!deferHeavy);
-
-    useEffect(() => {
-        if (!deferHeavy) {
-            const timer = window.setTimeout(() => setIsHeavyReady(true), 0);
-            return () => window.clearTimeout(timer);
-        }
-        let cleanup: (() => void) | undefined;
-        const schedule = () => {
-            if (typeof window.requestIdleCallback === 'function') {
-                const idleId = window.requestIdleCallback(() => setIsHeavyReady(true), { timeout: 1200 });
-                cleanup = () => window.cancelIdleCallback(idleId);
-                return;
+export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = React.memo(function BlogPostMarkdown({ content, locale }) {
+    const components = React.useMemo<MarkdownComponents>(() => ({
+        pre({ children }) {
+            // 自定义图表和高亮组件已提供块级容器，避免生成 pre > div > pre。
+            const child = React.Children.toArray(children)[0];
+            if (React.isValidElement(child)) {
+                const codeProps = child.props as { className?: string; children?: React.ReactNode };
+                const value = String(codeProps.children ?? '').trim();
+                if (/language-([^\s]+)/i.test(codeProps.className || '') || looksLikeMermaid(value)) {
+                    return <>{children}</>;
+                }
+                // 没有语言标记的围栏代码同样使用渐进代码框；行内 code 仍由段落揭示。
+                return <CodeBlock language="text" value={String(codeProps.children ?? '').replace(/\n$/, '')} />;
             }
-            const timer = window.setTimeout(() => setIsHeavyReady(true), 200);
-            cleanup = () => window.clearTimeout(timer);
-        };
-        schedule();
-        return () => {
-            if (cleanup) cleanup();
-        };
-    }, [deferHeavy]);
-    const components: MarkdownComponents = {
-        p({ children, ...props }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) {
+            return <pre>{children}</pre>;
+        },
+        p({ children, node: _node, ...props }: React.HTMLAttributes<HTMLParagraphElement> & { node?: unknown }) {
             if (hasVercelButtonChild(children)) {
                 const items = React.Children.toArray(children);
                 const buttonIndex = items.findIndex((child) => {
@@ -373,6 +500,9 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
                     {children}
                 </p>
             );
+        },
+        li({ children, node: _node, ...props }) {
+            return <li {...props}>{children}</li>;
         },
         a({ href, children, target, rel, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { node?: unknown }) {
             const nextHref = href || '';
@@ -446,7 +576,7 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
                 title,
             };
 
-            return <Image {...imageProps} alt={imageAlt} unoptimized />;
+            return <PostImage {...imageProps} alt={imageAlt} unoptimized />;
         },
         code({ inline, className, children, ...props }: { inline?: boolean; node?: unknown; className?: string; children?: React.ReactNode } & React.HTMLAttributes<HTMLElement>) {
             const match = /language-([^\s]+)/i.exec(className || '');
@@ -454,20 +584,6 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
             const trimmedValue = value.trim();
             const language = (match?.[1] || '').trim().toLowerCase();
             const isMermaid = !inline && (language === 'mermaid' || (!language && looksLikeMermaid(trimmedValue)));
-            if (!isHeavyReady) {
-                if (inline) {
-                    return (
-                        <code className={className} {...props}>
-                            {children}
-                        </code>
-                    );
-                }
-                return (
-                    <code className={`${style.md_code_plain} ${className || ''}`}>
-                        {value}
-                    </code>
-                );
-            }
             if (!match && !isMermaid) {
                 return (
                     <code className={className} {...props}>
@@ -478,15 +594,7 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
             if (isMermaid) {
                 return <MermaidBlock code={trimmedValue} />;
             }
-            return (
-                <Suspense fallback={(
-                    <code className={`${style.md_code_plain} ${className || ''}`}>
-                        {value}
-                    </code>
-                )}>
-                    <LazyCodeBlock language={language || 'text'} value={value} />
-                </Suspense>
-            );
+            return <CodeBlock language={language || 'text'} value={value} />;
         },
         h1(props: React.HTMLAttributes<HTMLHeadingElement> & { children?: React.ReactNode }) {
             return renderHeading('h1', props);
@@ -583,7 +691,7 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
                 </div>
             );
         },
-    };
+    }), [locale]);
 
     return (
         <>
@@ -594,8 +702,8 @@ export const BlogPostMarkdown: React.FC<BlogPostMarkdownProps> = ({ content, loc
                 urlTransform={transformMarkdownUrl}
                 components={components}
             >
-                {transformTabsSyntax(content)}
+                {transformTabsSyntax(content.replace(/\r\n?/g, '\n'))}
             </ReactMarkdown>
         </>
     );
-};
+});

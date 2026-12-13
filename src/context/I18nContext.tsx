@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, ReactNode, useSyncExternalStore } from 'react';
 import zhCN from '../locales/zh_CN.json';
 import enUS from '../locales/en_US.json';
+import { readBrowserStorage, writeBrowserStorage } from '@/utils/browserStorage';
 
 // 定义支持的语言
 type Locale = 'zh-CN' | 'en-US';
@@ -41,7 +42,7 @@ const readPreferredLocale = (): Locale => {
   if (!isI18nEnabled()) return DEFAULT_LOCALE;
   if (typeof window === 'undefined') return DEFAULT_LOCALE;
 
-  const savedLocale = window.localStorage.getItem('locale');
+  const savedLocale = readBrowserStorage('localStorage', 'locale');
   if (savedLocale === 'zh-CN' || savedLocale === 'en-US') {
     return savedLocale;
   }
@@ -63,7 +64,7 @@ const setLocaleSnapshot = (nextLocale: Locale) => {
   localeSnapshot = nextLocale;
 
   if (typeof window !== 'undefined') {
-    window.localStorage.setItem('locale', nextLocale);
+    writeBrowserStorage('localStorage', 'locale', nextLocale);
     document.cookie = `locale=${nextLocale}; path=/; max-age=31536000; samesite=lax`;
   }
 
@@ -106,16 +107,14 @@ const getLocaleSnapshot = () => {
 
   return localeSnapshot;
 };
-const getLocaleServerSnapshot = () => DEFAULT_LOCALE;
-
-export const I18nProvider = ({ children }: { children: ReactNode }) => {
+export const I18nProvider = ({ children, initialLocale = DEFAULT_LOCALE }: { children: ReactNode; initialLocale?: Locale }) => {
   // 默认语言逻辑
   // 1. 检查环境变量 NEXT_PUBLIC_I18N
   // 2. 如果开启，检查 localStorage
   // 3. 检查 navigator.language
   // 4. 默认 zh-CN
 
-  const locale = useSyncExternalStore(subscribeLocale, getLocaleSnapshot, getLocaleServerSnapshot);
+  const locale = useSyncExternalStore(subscribeLocale, getLocaleSnapshot, () => isI18nEnabled() ? initialLocale : DEFAULT_LOCALE);
   const translations = useMemo(() => (locale === 'en-US' ? enUS : zhCN), [locale]);
   const flattenedTranslations = useMemo(() => {
     return flattenObject(translations as unknown as Record<string, unknown>);
@@ -129,14 +128,6 @@ export const I18nProvider = ({ children }: { children: ReactNode }) => {
     // 设置 html lang 属性
     document.documentElement.lang = locale;
 
-    // 更新页面标题
-    const siteTitle = locale === 'en-US'
-      ? (process.env.NEXT_PUBLIC_SITE_TITLE_EN || process.env.NEXT_PUBLIC_SITE_TITLE)
-      : process.env.NEXT_PUBLIC_SITE_TITLE;
-    
-    if (siteTitle) {
-      document.title = siteTitle;
-    }
   }, [locale]);
 
   const setLocale = useCallback((newLocale: Locale) => {

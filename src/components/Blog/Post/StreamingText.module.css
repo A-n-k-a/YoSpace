@@ -1,0 +1,12 @@
+.streaming_text[data-stream-variant='code'],
+.streaming_text[data-stream-variant='diagram'] {
+    opacity: 1;
+    transition: opacity 0.2s ease;
+}
+
+.streaming_text[data-stream-state='pending'][data-stream-variant='code'],
+.streaming_text[data-stream-state='pending'][data-stream-variant='diagram'] { opacity: 0; }
+
+@media (prefers-reduced-motion: reduce), print {
+    .streaming_text[data-stream-state] { opacity: 1; transition: none; }
+}

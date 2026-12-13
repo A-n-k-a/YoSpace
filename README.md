@@ -18,10 +18,13 @@
 
 - 首页：个人简介、社交链接展示
 - 博客：文章列表与文章详情，支持 Markdown
+- 加载过渡：全站按真实任务统一覆盖等待，正文一次显示，代码、图片与图表按需加载并短淡入，支持减少动态效果
 - 友链：友链卡片展示
 - 音乐播放器：全局悬浮播放器，支持播放列表、拖拽排序、进度/音量拖动、播放模式切换
 - 主题切换：亮色/暗色模式
 - 国际化：中英文切换（可通过环境变量开关）
+
+当前加载流程与验证方法见[全站加载说明](docs/loading-transitions.zh-CN.md)；历史阅读动效、兼容回退和本地验证方法见[渐进阅读说明](docs/progressive-reading.zh-CN.md)；首屏分阶段加载的原因与首轮测量记录见[加载分析](docs/blog-page-loading-analysis.zh-CN.md)。
 
 线上示例与详细博客说明可访问：
 
@@ -65,6 +68,8 @@
 ```bash
 pnpm install
 ```
+
+若出现 `Can't resolve '@babel/runtime/helpers/defineProperty'` 等错误，先检查本地依赖是否完整。项目已关闭 pnpm 的重复安装快速检查，避免依赖目录缺失时仍直接跳过安装；可执行 `pnpm install --frozen-lockfile --force` 按原锁文件恢复，然后重启开发服务器。无需为此额外添加代码高亮包已经声明的间接依赖。该配置的行为见 [pnpm 官方说明](https://github.com/pnpm/pnpm.io/blob/main/docs/settings/other.md#optimisticrepeatinstall)。
 
 2) 配置环境变量
 
@@ -111,7 +116,7 @@ pnpm lint
 - `SERVER_ACTIONS_ALLOWED_ORIGINS`：允许触发 Server Actions 的来源域名白名单（逗号分隔）。
 - 适用场景：站点在 CDN / 反向代理套壳后，出现 `x-forwarded-host` 与 `origin` 不一致，导致 `Invalid Server Actions request`。
 - 填写规则：仅填写域名（可包含端口），不要带协议（`https://`）与路径。
-- 示例：`yospace.waveyo.cn,yospace-vercel.waveyo.cn`
+- 示例：`yospace.waveyo.cn`
 
 ### Contentful（可选）
 
@@ -145,7 +150,8 @@ pnpm lint
 
 站点 SEO 统一使用配置文件管理：
 
-- [`src/data/seo.json`](/src/data/seo.json)：SEO 配置入口（站点域名、默认标题/描述、分享图、sitemap 策略）
+- [`src/data/seo.json`](/src/data/seo.json)：SEO 配置入口（正式域名、默认标题和描述、分享图）
+- [搜索引擎验证与发布流程](src/data/seo.md)：Sitemap、IndexNow、百度收录与上线验收
 - [`src/data/seo.md`](/src/data/seo.md)：SEO 配置说明与示例
 
 SEO 功能包含：
@@ -162,15 +168,11 @@ SEO 功能包含：
 ### 音乐播放器
 
 - `NEXT_PUBLIC_MUSIC_API_BASE`：音乐 API 基地址
-- `NEXT_PUBLIC_MUSIC_USE_PROXY`：是否使用站内代理路径访问音乐 API（避免跨域问题）。设置为 `true` 或 `1` 启用；设置为 `false` 或 `0` 禁用；未设置时，若使用官方 API（`https://netmusic.waveyo.cn/`）则自动启用
 - `NEXT_PUBLIC_MUSIC_PLAYLIST_ID`：播放列表 ID
 
-项目在 [next.config.ts](./next.config.ts) 中配置了音乐 API 的反向代理：
+播放器的歌单、可用性检查、歌曲链接和歌词接口均由浏览器直连 `NEXT_PUBLIC_MUSIC_API_BASE` 配置的源站，默认为 `https://netmusic.waveyo.cn/`。源站需允许浏览器跨域请求。
 
-- 本地访问：`/api/music-proxy/*`
-- 转发到：`NEXT_PUBLIC_MUSIC_API_BASE` 对应的地址
-
-当 `NEXT_PUBLIC_MUSIC_USE_PROXY` 启用时，播放器会通过站内代理路径请求，减少跨域问题。代理目标由 `NEXT_PUBLIC_MUSIC_API_BASE` 决定，不局限于官方 API。
+普通歌曲链接接口无法返回完整链接或仅返回 VIP 试听时，会额外尝试源站的 `/song/url/match?id=` 接口。
 
 > `netmusic.waveyo.cn` 所提供的API支持是免费的，但是运行维护是需要消耗资源的，如果您使用此API，希望能够前往 [dq.waveyo.cn](https://dq.waveyo.cn) 提供一些支持，并且备注信息赞助Music API，以支撑API运营。
 
@@ -195,6 +197,8 @@ json格式形如：( `subtitle` 可留空)
     },
 ]
 ```
+
+友链图标在 `pnpm build` 的首个步骤自动缓存，浏览器只读取本站静态资源。修改友链后，本地开发可运行 `pnpm cache-friend-favicons`；强制更新使用 `pnpm cache-friend-favicons --refresh`。缓存规则与失败回退见[友链图标缓存说明](docs/friend-favicons.zh-CN.md)。
 
 ### 个人社交链接管理
 
